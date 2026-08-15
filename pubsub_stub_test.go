@@ -84,6 +84,35 @@ func TestPubSubStub(t *T) {
 	assertDecode("wat")
 }
 
+// TestPubSubMissingDoesNotMutateArgs is a regression test for a bug where
+// chanSet.missing reused the caller's slice backing array (via ss[:0]) and
+// therefore corrupted the input slice when some of the given channels were
+// already subscribed. Subscribe must never mutate its variadic channels
+// argument.
+func TestPubSubMissingDoesNotMutateArgs(t *T) {
+	stub, _ := PubSubStub("tcp", "127.0.0.1:6379", func(in []string) interface{} {
+		return in
+	})
+	defer stub.Close()
+
+	c := PubSub(stub)
+	msgCh := make(chan PubSubMessage, 1)
+
+	// First subscribe to "foo" only, so it is already present in the chanSet
+	// on the next call. This is what triggered the old backing-array reuse.
+	require.Nil(t, c.Subscribe(msgCh, "foo"))
+
+	// Reuse the channels slice with a channel that is already subscribed
+	// ("foo") followed by ones that are not ("bar", "baz"). Before the fix,
+	// missing wrote "bar"/"baz" into positions 0/1 of the shared array,
+	// corrupting the caller's slice into ["bar", "baz", "baz"].
+	channels := []string{"foo", "bar", "baz"}
+	before := append([]string(nil), channels...)
+	require.Nil(t, c.Subscribe(msgCh, channels...))
+
+	assert.Equal(t, before, channels, "Subscribe must not mutate its channels argument")
+}
+
 func ExamplePubSubStub() {
 	// Make a pubsub stub conn which will return nil for everything except
 	// pubsub commands (which will be handled automatically)
